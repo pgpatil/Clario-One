@@ -61,7 +61,9 @@ const URL_=process.env.CLARIO_URL || 'http://localhost:8934/index.html';
 
   console.log('\n═══ alerts fire once, at the right moment');
   const t = await page.evaluate(()=>{
-    const r={};const shown=()=>[...document.querySelectorAll('#remPop .remcard')].map(c=>c.querySelector('b').textContent);
+    // payments have their own section; here only the other cards are counted, from a known state
+    const r={};const shown=()=>[...document.querySelectorAll('#remPop .remcard:not(.pay)')].map(c=>c.querySelector('b').textContent);
+    _remShown=[];remPaintPop();_remOpenRound=false;localStorage.setItem('cx_rem_pay_at',String(T_ms('08:00')));
     setMode('official');nav('home');
     r.early=remTick(T_ms('08:00')).length;
     r.digest=remTick(T_ms('09:00')).map(i=>i.key);r.cards=shown();

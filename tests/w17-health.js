@@ -168,6 +168,41 @@ const ROOT=path.join(__dirname,'..');
     chk('this device is empty afterwards: data, PIN, stored keys', after.tasks===0&&!after.pin&&after.idb===0, JSON.stringify(after));
     await ctx.close(); }
 
+  console.log('\n═══ platform upgrades (build 77)');
+  { const html=fs.readFileSync(path.join(ROOT,'index.html'),'utf8'),sw=fs.readFileSync(path.join(ROOT,'sw.js'),'utf8');
+    const src=(html.match(/<script src="(msal-browser-[^"]+)"/)||[])[1]||'';
+    const head=src&&fs.existsSync(path.join(ROOT,src))?fs.readFileSync(path.join(ROOT,src),'utf8').slice(0,60):'';
+    chk('Microsoft sign-in library is the supported major version (v5)', /^msal-browser-5\./.test(src)&&/@azure\/msal-browser v5\./.test(head), src+' | '+head);
+    chk('the offline cache precaches that same file', sw.includes("'./"+src+"'"));
+    chk('the unsupported v2 file is gone', !fs.readdirSync(ROOT).some(f=>/^msal-browser-2\./.test(f)));
+    chk('no popup sign-in calls remain (v5 popups need a bridge page Clario does not use)', !/\.(loginPopup|acquireTokenPopup|logoutPopup)\(/.test(html));
+    const mf=JSON.parse(fs.readFileSync(path.join(ROOT,'manifest.json'),'utf8'));
+    chk('manifest keeps the app identity (id = start_url) and offers shortcuts', mf.id===mf.start_url&&(mf.shortcuts||[]).length===2, JSON.stringify({id:mf.id,s:(mf.shortcuts||[]).map(x=>x.url)})); }
+  { const ctx=await b.newContext({timezoneId:'Asia/Kolkata'}); const page=await ctx.newPage(); const errs=[];page.on('pageerror',e=>errs.push(e.message));
+    await page.clock.install({time:new Date('2027-02-28T10:00:00+05:30')});
+    await page.goto(URL_); await page.clock.runFor(1800);
+    const r=await page.evaluate(async()=>{ if(document.getElementById('mAsk').classList.contains('open')) askResolve(null);
+      const n=now();birthdays.push({id:'leap',name:'Leapling',date:'2000-02-29',created_at:n,updated_at:n});
+      const out={next:nextBirthday('2000-02-29'),remToday:remCollect('2027-02-28').some(i=>i.key.startsWith('d:b:leap:')),remLeapYr:remCollect('2028-02-29').some(i=>i.key.startsWith('d:b:leap:')),
+        remWrong:remCollect('2028-02-28').some(i=>i.key.startsWith('d:b:leap:'))};
+      // icon badge: the count only
+      const calls=[];navigator.setAppBadge=n=>{calls.push(n);return Promise.resolve();};navigator.clearAppBadge=()=>{calls.push(0);return Promise.resolve();};
+      remBadge();out.badge=calls.slice(-1)[0];out.bell=+(document.getElementById('ghBellN').textContent||0);
+      // storage protection: asked silently where the browser does not prompt
+      let asked=0;Object.defineProperty(navigator,'storage',{configurable:true,value:{persisted:async()=>false,persist:async()=>{asked++;return true;}}});
+      await storeProtect(false);out.asked=asked;out.persisted=_storePersisted;
+      nav('settings');out.row=[...document.querySelectorAll('.srow')].map(x=>x.textContent).find(t=>/browser clean-up/.test(t));
+      // shortcut: #open=newtask opens a new task
+      history.replaceState(null,'','#open=newtask');openFromShortcut();out.newTask=document.getElementById('mTask')&&document.getElementById('mTask').classList.contains('open');
+      out.hashCleared=!location.hash;try{closeM();}catch(e){}
+      return out;});
+    chk('a 29 February birthday falls on 28 February in other years', r.next==='2027-02-28'&&r.remToday&&r.remLeapYr&&!r.remWrong, JSON.stringify(r));
+    chk('the app icon badge shows the same count as the bell', r.badge===r.bell, `badge ${r.badge}, bell ${r.bell}`);
+    chk('storage protection is requested, and Settings shows it', r.asked===1&&r.persisted===true&&/Yes/.test(r.row||''), JSON.stringify({a:r.asked,row:r.row}));
+    chk('the New task shortcut opens a new task', r.newTask&&r.hashCleared);
+    chk('no page errors', errs.length===0, errs.slice(0,2).join(' | '));
+    await ctx.close(); }
+
   console.log('\n═══ code hygiene');
   { const html=fs.readFileSync(path.join(ROOT,'index.html'),'utf8');
     const js=[...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m=>m[1]).sort((a,c)=>c.length-a.length)[0];

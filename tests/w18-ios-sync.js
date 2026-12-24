@@ -3,29 +3,34 @@
    Safari always blocks; popups cannot hand a result back in an installed iOS app. So on iOS every
    interactive step must be a redirect and renewal must happen by itself. MSAL is replaced by a
    recording stub (served in place of the vendored file) so the test sees exactly which call the
-   app makes; OneDrive is a small in-memory fake with ETags. */
+   app makes; OneDrive is a small in-memory fake with ETags.
+   Since build 77 the app uses MSAL v5 and redirects on every device (no popups, no hidden-iframe
+   renewal), so the stub follows v5: initialize() first, clearCache(), CacheLookupPolicy. */
 const { chromium, devices } = require('playwright');
 let FAIL=0;
 const chk=(n,ok,d)=>{console.log(`  ${ok?'PASS':'FAIL'}  ${n}${d?'  '+d:''}`); if(!ok)FAIL++;};
 const URL_=process.env.CLARIO_URL || 'http://localhost:8934/index.html';
 const ACCT={homeAccountId:'acct-A',username:'user@example.com'};
 
-const STUB=`window.msal={PublicClientApplication:class{
-  constructor(c){this.c=c;}
+const STUB=`window.msal={CacheLookupPolicy:{Default:0,AccessToken:1,AccessTokenAndRefreshToken:2,RefreshToken:3,RefreshTokenAndNetwork:4,Skip:5},PublicClientApplication:class{
+  constructor(c){this.c=c;this.ready=false;sessionStorage.setItem('__cfg',JSON.stringify(c));}
+  async initialize(){await new Promise(r=>setTimeout(r,20));this.ready=true;this.log('initialize');}
+  need(n){if(!this.ready){const L=JSON.parse(sessionStorage.getItem('__calls')||'[]');L.push({n:'BEFORE_INIT:'+n});sessionStorage.setItem('__calls',JSON.stringify(L));}}
   cfg(){try{return JSON.parse(sessionStorage.getItem('__msal')||'{}');}catch(e){return {};}}
   log(n,a){const L=JSON.parse(sessionStorage.getItem('__calls')||'[]');
-    L.push({n,prompt:a&&a.prompt,state:a&&a.state,nav:a&&typeof a.onRedirectNavigate==='function'?a.onRedirectNavigate():undefined});
+    L.push({n,prompt:a&&a.prompt,state:a&&a.state,hint:a&&a.loginHint,policy:a&&a.cacheLookupPolicy,acct:a&&a.account&&a.account.homeAccountId});
     sessionStorage.setItem('__calls',JSON.stringify(L));}
-  async handleRedirectPromise(){const c=this.cfg(),r=c.redirect;delete c.redirect;sessionStorage.setItem('__msal',JSON.stringify(c));
+  async handleRedirectPromise(){this.need('handleRedirectPromise');const c=this.cfg(),r=c.redirect;delete c.redirect;sessionStorage.setItem('__msal',JSON.stringify(c));
     if(!r)return null;if(r.error){const e=new Error(r.error);e.errorCode=r.error;e.name='InteractionRequiredAuthError';throw e;}return r;}
   getAllAccounts(){const c=this.cfg();return c.account?[c.account]:[];}
-  async acquireTokenSilent(){const c=this.cfg();this.log('silent');
+  async acquireTokenSilent(a){this.need('silent');const c=this.cfg();this.log('silent',a);
     if(c.expired){const e=new Error('interaction_required');e.name='InteractionRequiredAuthError';e.errorCode='interaction_required';throw e;}
     return {accessToken:'tok'};}
-  async loginRedirect(a){this.log('loginRedirect',a);}
-  async acquireTokenRedirect(a){this.log('acquireTokenRedirect',a);}
+  async loginRedirect(a){this.need('loginRedirect');this.log('loginRedirect',a);}
+  async acquireTokenRedirect(a){this.need('acquireTokenRedirect');this.log('acquireTokenRedirect',a);}
   async loginPopup(a){this.log('loginPopup',a);return {account:this.cfg().account};}
   async acquireTokenPopup(a){this.log('acquireTokenPopup',a);return {account:this.cfg().popupAccount||this.cfg().account};}
+  async clearCache(a){this.log('clearCache',a);}
   async logoutRedirect(a){this.log('logoutRedirect',a);}
   async logoutPopup(a){this.log('logoutPopup',a);}
 }};`;
@@ -34,7 +39,7 @@ const remote={body:null,m:'',etag:'',n:0,puts:0,gets:0};
 async function device(b,profile){
   const ctx=await b.newContext(profile);const page=await ctx.newPage();
   const errs=[];page.on('pageerror',e=>errs.push(e.message));page.errs=errs;
-  await page.route('**/msal-browser-2.38.1.min.js',r=>r.fulfill({status:200,contentType:'application/javascript',body:STUB}));
+  await page.route('**/msal-browser-*.min.js',r=>r.fulfill({status:200,contentType:'application/javascript',body:STUB}));
   await page.route('https://graph.microsoft.com/**',async route=>{const req=route.request(),u=req.url();
     if(req.method()==='PUT'){const im=req.headers()['if-match'];if(im&&remote.etag&&im!==remote.etag)return route.fulfill({status:412,body:''});
       remote.n++;remote.puts++;remote.body=req.postData();remote.m=new Date(Date.now()+remote.n*1000).toISOString();remote.etag='"e'+remote.n+'"';
@@ -67,7 +72,7 @@ const reauthShown=page=>page.evaluate(()=>document.getElementById('reauthbar').c
     const desk=await dk.evaluate(()=>gUseRedirect());
     chk('iPhone uses redirects', ua===true);
     chk('iPad (reports itself as a Mac) uses redirects', ipad===true);
-    chk('desktop Edge/Chrome keeps the popup', desk===false);
+    chk('desktop Edge/Chrome redirects too (MSAL v5: popups need a bridge page Clario does not use)', desk===true);
     await ph.context().close();await dk.context().close(); }
 
   console.log('\n═══ iPhone: sign in, reconnect and sign out never use a popup');
@@ -79,7 +84,7 @@ const reauthShown=page=>page.evaluate(()=>document.getElementById('reauthbar').c
     await ph.evaluate(async()=>{await gReconnect();});c=await calls(ph);
     chk('Reconnect → redirect', c.some(x=>x.n==='acquireTokenRedirect'&&x.state==='clario:reconnect')&&!c.some(x=>x.n==='acquireTokenPopup'), JSON.stringify(c.map(x=>x.n+':'+x.state)));
     await ph.evaluate(()=>{sessionStorage.setItem('__calls','[]');gSignOut();});await ph.waitForTimeout(100);c=await calls(ph);
-    chk('Sign out clears the sign-in without opening any Microsoft window', c.some(x=>x.n==='logoutRedirect'&&x.nav===false)&&!c.some(x=>x.n==='logoutPopup'), JSON.stringify(c));
+    chk('Sign out clears this device only, without opening any Microsoft window', c.some(x=>x.n==='clearCache'&&x.acct==='acct-A')&&!c.some(x=>/logout/.test(x.n)), JSON.stringify(c));
     chk('no page errors', ph.errs.length===0, ph.errs.slice(0,2).join(' | '));
     await ph.context().close(); }
 
@@ -119,12 +124,35 @@ const reauthShown=page=>page.evaluate(()=>document.getElementById('reauthbar').c
     chk('it happens once you stop', r.idle===1, JSON.stringify(r));
     await ph.context().close(); }
 
-  console.log('\n═══ desktop keeps popups and does not redirect on its own');
+  console.log('\n═══ desktop: same redirect flow, no popups, no hidden iframe (MSAL v5)');
   { const dk=await device(b,DESKTOP);await boot(dk,{account:ACCT,expired:true});
     let c=await calls(dk);
-    chk('expiry shows the banner but does not navigate away', await reauthShown(dk)&&!c.some(x=>x.n==='acquireTokenRedirect'));
+    chk('MSAL is initialised before any other call', c[0]&&c[0].n==='initialize'&&!c.some(x=>/^BEFORE_INIT/.test(x.n)), JSON.stringify(c.map(x=>x.n)));
+    const sil=c.find(x=>x.n==='silent');
+    chk('background renewal uses tokens only, never the hidden iframe', sil&&sil.policy===2, JSON.stringify(sil));
+    chk('expiry renews with a silent redirect, as on iPhone', c.some(x=>x.n==='acquireTokenRedirect'&&x.prompt==='none'&&x.state==='clario:auto'));
     await dk.evaluate(async()=>{await gReconnect();});c=await calls(dk);
-    chk('Reconnect uses the popup there', c.some(x=>x.n==='acquireTokenPopup')&&!c.some(x=>x.n==='acquireTokenRedirect'));
+    chk('Reconnect is a redirect, never a popup', c.some(x=>x.n==='acquireTokenRedirect'&&x.state==='clario:reconnect')&&!c.some(x=>/Popup/.test(x.n)));
+    const cfg=await dk.evaluate(()=>JSON.parse(sessionStorage.getItem('__cfg')||'{}'));
+    chk('redirect address is unchanged (no Azure registration change needed)', cfg.auth&&cfg.auth.redirectUri===URL_, cfg.auth&&cfg.auth.redirectUri);
+    chk('no removed v2 options are passed to v5', !('storeAuthStateInCookie' in (cfg.cache||{})), JSON.stringify(cfg.cache));
+    await dk.context().close(); }
+
+  console.log('\n═══ after the library upgrade: signed back in without asking');
+  { const dk=await device(b,DESKTOP);
+    // a device that was signed in with the old library: v5 cannot read that sign-in, but the account name is remembered
+    await dk.goto(URL_);await dk.evaluate(()=>{localStorage.clear();localStorage.setItem('cx_graph',JSON.stringify({clientId:'test-client'}));localStorage.setItem('cx_g_hint','user@example.com');
+      sessionStorage.setItem('__msal','{}');sessionStorage.setItem('__calls','[]');});
+    await dk.reload();await dk.waitForTimeout(700);
+    let c=await calls(dk);const lr=c.find(x=>x.n==='loginRedirect');
+    chk('it signs back in silently with the remembered account', lr&&lr.prompt==='none'&&lr.hint==='user@example.com'&&lr.state==='clario:auto', JSON.stringify(c.map(x=>x.n+':'+(x.prompt||''))));
+    chk('…with the Reconnect banner up in case that cannot work', await reauthShown(dk));
+    await dk.evaluate(async()=>{await gReconnect();});c=await calls(dk);
+    const rc=c.filter(x=>x.n==='loginRedirect').pop();
+    chk('Reconnect then goes straight to that account', rc&&rc.state==='clario:reconnect'&&rc.hint==='user@example.com');
+    await boot(dk,{account:ACCT,redirect:{account:ACCT,state:'clario:auto'}},{keep:true});
+    chk('back from Microsoft: syncing, banner gone', !(await reauthShown(dk))&&await dk.evaluate(()=>gActive()));
+    chk('signing out forgets the remembered account', await dk.evaluate(async()=>{await gSignOut();return !localStorage.getItem('cx_g_hint');}));
     await dk.context().close(); }
 
   console.log('\n═══ nothing is left unsynced when iOS closes the app');

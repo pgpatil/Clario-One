@@ -96,9 +96,10 @@ const near=(a,b,eps=0.5)=>Math.abs(a-b)<=eps;
     setNwTab('monthly');out.bars=painted('nwBars');out.sum=(document.querySelector('#main .nwsum')||{}).textContent||'';
     nwTbl=true;renderView();out.rows=document.querySelectorAll('#main table.nwt tr.click').length;
     out.pills=[...document.querySelectorAll('#main .pill')].map(p=>p.textContent);nwTbl=false;
-    setNwTab('yearly');out.years=document.querySelectorAll('#main .yrow').length;
+    nwRange='3y';setNwTab('yearly');out.years=document.querySelectorAll('#main .yrow').length;   // 3Y always spans two calendar years here
     out.ypills=[...document.querySelectorAll('#main .pill')].map(p=>p.textContent);
     out.ytext=document.querySelector('#main .yrow .note').textContent;
+    nwRange='12m';
     setNwTab('holdings');out.holds=document.querySelectorAll('#main .hrow').length;
     setNwTab('alloc');out.donut=painted('nwDonut');out.legend=document.querySelectorAll('#main .al-row').length;
     setNwTab('moved');return out;});
@@ -183,7 +184,7 @@ const near=(a,b,eps=0.5)=>Math.abs(a-b)<=eps;
     nwTab='yearly';
     const cells=()=>[...document.querySelectorAll('#main .yrow')].map(r=>[r.textContent.replace(/\s+/g,' ').trim()]);
     const prevYr=String(+today().slice(0,4)-1);
-    setNwRange('12m'); const short=cells().find(r=>r[0].startsWith(prevYr));
+    setNwRange('3y'); const short=cells().find(r=>r[0].startsWith(prevYr));   // a shorter range that still contains last year in any month
     setNwRange('all'); const full=cells().find(r=>r[0].startsWith(prevYr));
     setNwRange('12m');nwTab='moved';renderView();
     return {short, full, prevYr};});
