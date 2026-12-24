@@ -50,6 +50,9 @@ async function device(b,profile){
   return page;}
 const boot=async(page,msalCfg,opts={})=>{
   await page.goto(URL_);
+  // let this first load finish starting MSAL (v5 initialises asynchronously) before the fake
+  // redirect result is written -- otherwise this load, about to be replaced, would consume it
+  await page.evaluate(async()=>{try{await _msalReady;}catch(e){}await new Promise(r=>setTimeout(r,150));});
   await page.evaluate(([c,keep])=>{if(!keep){try{localStorage.clear();}catch(e){}}
     localStorage.setItem('cx_graph',JSON.stringify({clientId:'test-client'}));
     sessionStorage.setItem('__msal',JSON.stringify(c));sessionStorage.setItem('__calls','[]');},[msalCfg,!!opts.keep]);

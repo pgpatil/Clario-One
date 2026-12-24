@@ -2379,7 +2379,7 @@ function gInit(){if(!_gCfg||!_gCfg.clientId)return false;
     _msalReady=Promise.resolve(_msal.initialize&&_msal.initialize()).catch(()=>{});}
   return true;}
 /* MSAL, started and ready -- or null when sign-in is not set up on this device */
-async function gMsal(){if(!gInit())return null;await _msalReady;return _msal;}
+async function gMsal(){if(!_msal&&!gInit())return null;if(_msalReady)await _msalReady;return _msal;}   // an already-started MSAL is used as is
 const gHint=()=>{try{return localStorage.getItem(G_HINT_KEY)||'';}catch(e){return '';}};
 function gRemember(acct){try{if(acct&&acct.username)localStorage.setItem(G_HINT_KEY,acct.username);}catch(e){}}
 /* Redirects everywhere (kept as a function so the reason stays in one place, above). */
