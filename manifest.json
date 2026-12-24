@@ -26,5 +26,32 @@
       "type": "image/png",
       "purpose": "maskable"
     }
+  ],
+  "id": "./index.html",
+  "shortcuts": [
+    {
+      "name": "Reminders",
+      "short_name": "Reminders",
+      "url": "./index.html#open=reminders",
+      "icons": [
+        {
+          "src": "icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "New task",
+      "short_name": "New task",
+      "url": "./index.html#open=newtask",
+      "icons": [
+        {
+          "src": "icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
   ]
 }

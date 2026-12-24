@@ -35,7 +35,7 @@ if('serviceWorker'in navigator&&location.protocol==='https:'){
 <!-- MSAL vendored locally (official @azure/msal-browser 2.38.1 npm build). Previously loaded from
      alcdn.msauth.net with no integrity check: a compromised CDN could have read localStorage.
      Serving it same-origin removes that supply-chain path and the third-party dependency. -->
-<script src="msal-browser-2.38.1.min.js"></script>
+<script src="msal-browser-5.32.0.min.js"></script>
 <style>
 /* Inter, self-hosted: latin subset of the variable font. Previously loaded from Google Fonts,
    which leaked the viewer's IP/referrer on every launch and added a third-party dependency.
@@ -1130,7 +1130,7 @@ select.sselhide{position:absolute!important;opacity:0;pointer-events:none;height
 
 <script>
 /* ═══ CORE ═══ */
-const APP_VER='9.4.0',APP_BUILD=76,   /* APP_BUILD must equal the number in sw.js's cache name */
+const APP_VER='9.5.0',APP_BUILD=77,   /* APP_BUILD must equal the number in sw.js's cache name */
       DB_FILE='db.json',DB_TMP='db.tmp',LS_KEY='cx_state',THEME_KEY='cx_theme',ENC_KEY='cx_enc',MODE_KEY='cx_mode',LOC_CHECK_KEY='cx_loc_check',PIN_KEY='cx_pin',NAV_KEY='cx_nav';
 const STAGES=['Prospect','Qualified','Proposal','Negotiation','Won','Lost'];
 const STAGE_P={Prospect:10,Qualified:30,Proposal:55,Negotiation:75,Won:100,Lost:0};
@@ -1522,9 +1522,13 @@ async function checkLocationConfirmation(){
 const cname=id=>id?(CU().find(c=>c.id===id)||{}).name||'':'';
 const famName=id=>(FA().find(f=>f.id===id)||{}).name||'—';
 const daysUntil=ds=>Math.round((new Date(ds+'T12:00')-new Date(today()+'T12:00'))/86400000);
+/* A 29 February birthday is kept on 28 February in other years (it used to become an impossible
+   date that the browser rolled to 1 March, and never reminded at all). */
+const isLeapYear=y=>(y%4===0&&y%100!==0)||y%400===0;
+function bdayIn(year,mm,dd){return year+'-'+mm+'-'+(mm==='02'&&dd==='29'&&!isLeapYear(year)?'28':dd);}
 function nextBirthday(bday){const m=(bday||'').match(/^\d{4}-(\d{2})-(\d{2})/);if(!m)return null;
-  const td=today();let year=+td.slice(0,4);let next=year+'-'+m[1]+'-'+m[2];
-  if(next<td)next=(year+1)+'-'+m[1]+'-'+m[2];
+  const td=today();let year=+td.slice(0,4);let next=bdayIn(year,m[1],m[2]);
+  if(next<td)next=bdayIn(year+1,m[1],m[2]);
   return next;}
 function upcomingBirthdays(){return BD().filter(b=>b.date).map(b=>{const next=nextBirthday(b.date);return{id:b.id,name:b.name,next,inDays:daysUntil(next)};}).sort((a,b)=>a.inDays-b.inDays);}
 function todaysBirthdays(){return upcomingBirthdays().filter(b=>b.inDays===0);}
@@ -1708,12 +1712,10 @@ async function proveOwner(purpose){const ch=[];
   const how=await askChoice(purpose==='pin'?'Prove it is you, then choose a new PIN:':'Prove it is you before replacing the passphrase:',ch,{title:'Verify it is you'});
   if(!how)return false;
   if(how==='reset')return'reset';
-  if(how==='ms'){try{
-      if(gUseRedirect()){try{sessionStorage.setItem(G_PROOF_KEY+'_for',_gAcct.homeAccountId);}catch(e){}   // who must come back
-        await _msal.acquireTokenRedirect({scopes:G_SCOPES,account:_gAcct,prompt:'login',state:'clario:prove:'+purpose});return false;}  // continues after the page comes back
-      const r=await _msal.acquireTokenPopup({scopes:G_SCOPES,account:_gAcct,prompt:'login'});
-      if(r&&r.account&&r.account.homeAccountId===_gAcct.homeAccountId)return'ms';toast('That is a different Microsoft account.');return false;}
-    catch(e){toast(/popup/i.test(e&&e.message||'')?'The sign-in window was blocked — allow pop-ups for this app and try again.':'Microsoft sign-in was not completed.');return false;}}
+  if(how==='ms'){try{                                    // a redirect with a password prompt; the reset resumes when it comes back (gAfterRedirect)
+      try{sessionStorage.setItem(G_PROOF_KEY+'_for',_gAcct.homeAccountId);}catch(e){}   // who must come back
+      const m=await gMsal();await m.acquireTokenRedirect({scopes:G_SCOPES,account:_gAcct,prompt:'login',state:'clario:prove:'+purpose});return false;}
+    catch(e){toast('Microsoft sign-in was not completed.');return false;}}
   if(how==='pass'){const v=await askText('db.json passphrase:',{title:'Verify it is you',type:'password',ok:'Verify'});if(!v)return false;
     if(await encVerify(await deriveKey(v,_encMeta.salt),_encMeta.salt))return'pass';toast('Wrong passphrase.');return false;}
   if(how==='pin'){const v=await askText('Personal PIN:',{title:'Verify it is you',type:'password',ok:'Verify'});if(!v)return false;
@@ -2353,44 +2355,56 @@ var _msal=null,_gAcct=null,_gLastM='',_gTimer=null,_gST=null,_gSaving=false,_gQ=
 var _gCfg=null;try{_gCfg=JSON.parse(localStorage.getItem('cx_graph')||'null');}catch(e){}
 function gActive(){return!!(_msal&&_gAcct);}
 function setReauth(on){_gNeedsReauth=on;const b=g('reauthbar');if(b)b.classList.toggle('show',on);}
+/* ── Microsoft sign-in (MSAL.js v5) ──
+   MSAL is vendored as msal-browser-5.32.0.min.js. Microsoft supports only the latest major version
+   (v5) -- v2, used until build 77, no longer gets fixes, security fixes included.
+   v5 needs initialize() before any other call (_msalReady), and it expects a "redirect bridge"
+   page for popups and hidden-iframe renewal, because Microsoft's sign-in pages now send
+   Cross-Origin-Opener-Policy, which stops a popup or frame from handing its result back. Clario
+   uses no popups and no hidden frames at all, so it needs no bridge and no change to the Azure app
+   registration: every interactive step is a full-page redirect back to this same page, where
+   handleRedirectPromise() reads the result (Microsoft documents this as working without a bridge).
+   - Renewal: Microsoft gives browser apps refresh tokens that last 24 hours. acquireTokenSilent
+     uses the access/refresh token only (CacheLookupPolicy.AccessTokenAndRefreshToken) -- never the
+     hidden iframe, which Safari blocks anyway -- so expiry fails at once and gAutoReauth() renews
+     with a prompt=none redirect at a quiet moment: no password, no tap, while the Microsoft
+     session ("Stay signed in") lives.
+   - After an MSAL upgrade the old library's cached sign-in may not be readable; the last account
+     name (cx_g_hint, this device only) lets the same silent redirect sign it back in. */
+const G_SCOPES=['Files.ReadWrite'], G_AUTO_KEY='cx_g_auto', G_AUTO_GAP=6*3600e3, G_PROOF_KEY='cx_g_proof', G_HINT_KEY='cx_g_hint';
+let _msalReady=null;
 function gInit(){if(!_gCfg||!_gCfg.clientId)return false;
   if(typeof msal==='undefined'){return false;}
-  if(!_msal)_msal=new msal.PublicClientApplication({auth:{clientId:_gCfg.clientId,authority:'https://login.microsoftonline.com/common',redirectUri:location.origin+location.pathname},cache:{cacheLocation:'localStorage',storeAuthStateInCookie:true}});
+  if(!_msal){_msal=new msal.PublicClientApplication({auth:{clientId:_gCfg.clientId,authority:'https://login.microsoftonline.com/common',redirectUri:location.origin+location.pathname},cache:{cacheLocation:'localStorage'}});
+    _msalReady=Promise.resolve(_msal.initialize&&_msal.initialize()).catch(()=>{});}
   return true;}
-/* ── Signing in on iPhone/iPad ──
-   Microsoft gives browser apps a refresh token that lasts 24 hours, no longer. After that MSAL
-   renews in a hidden iframe, which Safari (all iOS browsers are Safari underneath) always blocks
-   as third-party tracking, so sync stopped once a day. Popups do not rescue it in an installed
-   iOS app either: the popup opens in a separate sheet that cannot hand the result back, which is
-   why only a full sign-out/sign-in worked. Microsoft's guidance for Safari is a full-page
-   redirect, which runs in first-party context where the Microsoft session cookie still works.
-   So on iOS, Safari and any installed app, every interactive step is a redirect, and when the
-   token runs out the app renews it by itself with a prompt=none redirect at a quiet moment
-   (launch or return to the app): no password, no tap, while the Microsoft session ("Stay signed
-   in") lives. Desktop Chrome/Edge keep the popup, which works there and avoids a page reload. */
-const G_SCOPES=['Files.ReadWrite'], G_AUTO_KEY='cx_g_auto', G_AUTO_GAP=6*3600e3, G_PROOF_KEY='cx_g_proof';
-function gUseRedirect(){try{const ua=navigator.userAgent||'';
-  const ios=/iP(hone|ad|od)/.test(ua)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
-  const standalone=navigator.standalone===true||(!!window.matchMedia&&matchMedia('(display-mode: standalone)').matches);
-  const safari=/safari/i.test(ua)&&!/chrome|chromium|crios|fxios|edg|android/i.test(ua);
-  return ios||standalone||safari;}catch(e){return false;}}
-async function gRestore(){try{if(!gInit())return;
+/* MSAL, started and ready -- or null when sign-in is not set up on this device */
+async function gMsal(){if(!_msal&&!gInit())return null;if(_msalReady)await _msalReady;return _msal;}   // an already-started MSAL is used as is
+const gHint=()=>{try{return localStorage.getItem(G_HINT_KEY)||'';}catch(e){return '';}};
+function gRemember(acct){try{if(acct&&acct.username)localStorage.setItem(G_HINT_KEY,acct.username);}catch(e){}}
+/* Redirects everywhere (kept as a function so the reason stays in one place, above). */
+function gUseRedirect(){return true;}
+async function gRestore(){try{const m=await gMsal();if(!m)return;
   let res=null;
-  try{res=await _msal.handleRedirectPromise();}
+  try{res=await m.handleRedirectPromise();}
   catch(e){                                             // back from a redirect that could not finish silently
-    const as=_msal.getAllAccounts();if(as.length)_gAcct=as[0];
-    if(_gAcct){setReauth(true);syncUI('err','Sign-in expired — reconnect');gStart();}
+    const as=m.getAllAccounts();if(as.length)_gAcct=as[0];
+    if(_gAcct||gHint()){setReauth(true);syncUI('err','Sign-in expired — reconnect');if(_gAcct)gStart();}
     else toast('Microsoft sign-in was not completed.');
     return;}
   let proveFor=null;try{proveFor=sessionStorage.getItem(G_PROOF_KEY+'_for');}catch(e){}
   if(res&&res.account&&/^clario:prove:/.test(res.state||'')&&proveFor){
     try{sessionStorage.removeItem(G_PROOF_KEY+'_for');}catch(e){}           // consumed only by the check it was set for
     // an ownership check never changes which account syncs: keep the linked one, and record who answered
-    _gAcct=_msal.getAllAccounts().find(a=>a.homeAccountId===proveFor)||null;
+    _gAcct=m.getAllAccounts().find(a=>a.homeAccountId===proveFor)||null;
     res={...res,proven:res.account.homeAccountId===proveFor};}
   else if(res&&res.account){_gAcct=res.account;setReauth(false);}
-  else{const as=_msal.getAllAccounts();if(as.length)_gAcct=as[0];}
-  if(!_gAcct)return;
+  else{const as=m.getAllAccounts();if(as.length)_gAcct=as[0];}
+  if(!_gAcct){
+    // signed in before, but this library cannot read that sign-in (e.g. after an upgrade): renew silently
+    if(gHint()){setReauth(true);syncUI('err','Reconnecting to OneDrive…');gAutoReauth();}
+    return;}
+  gRemember(_gAcct);
   gStart();syncUI('ok','OneDrive · '+(_gAcct.username||'account'));
   await gPull(true);
   let pending=false;try{pending=!!localStorage.getItem(G_DIRTY_KEY);}catch(e){}
@@ -2412,37 +2426,38 @@ function gTakeProof(purpose){try{const p=JSON.parse(sessionStorage.getItem(G_PRO
 async function gSignIn(){const inp=g('gClient');const id=(inp&&inp.value.trim())||(_gCfg&&_gCfg.clientId)||'';
   if(!id){toast('Paste the Azure client ID first.');return;}
   _gCfg={clientId:id};localStorage.setItem('cx_graph',JSON.stringify(_gCfg));_msal=null;setReauth(false);
-  if(!gInit()){toast('Sign-in library not loaded — needs internet on first load.');return;}
-  try{if(gUseRedirect()){await _msal.loginRedirect({scopes:G_SCOPES,prompt:'select_account',state:'clario:signin'});return;}
-    const r=await _msal.loginPopup({scopes:G_SCOPES,prompt:'select_account'});
-    _gAcct=r.account;setReauth(false);gStart();await gPull(true);await gSave();toast('Signed in as '+(_gAcct.username||'account'));renderView();}
+  const m=await gMsal();if(!m){toast('Sign-in library not loaded — needs internet on first load.');return;}
+  try{await m.loginRedirect({scopes:G_SCOPES,prompt:'select_account',state:'clario:signin'});}
   catch(e){toast('Sign-in failed: '+(e.errorCode||e.message||e));}}
-/* Sign out of Clario only: clear this app's sign-in without opening a Microsoft window
-   (a logout popup fails on iOS, and signing you out of Microsoft everywhere is not the point). */
-function gSignOut(){try{if(_msal&&_gAcct)_msal.logoutRedirect({account:_gAcct,onRedirectNavigate:()=>false}).catch(()=>{});}catch(e){}
-  _gAcct=null;setReauth(false);clearInterval(_gTimer);syncUI(_fsDir?'ok':'', _fsDir?_fsDir.name:'Local only');renderView();}
-/* Reconnect: interactive re-auth without a full sign-out, for when the cached session has gone
-   stale. A popup must come from a real tap (browsers block it otherwise), which is why the
-   automatic path below uses a redirect, and only at a quiet moment. */
-async function gReconnect(){if(!_msal){toast('Not set up.');return;}
-  try{if(gUseRedirect()){await _msal.acquireTokenRedirect({scopes:G_SCOPES,account:_gAcct||undefined,prompt:_gAcct?undefined:'select_account',state:'clario:reconnect'});return;}
-    const r=await _msal.acquireTokenPopup({scopes:G_SCOPES,account:_gAcct||undefined,prompt:_gAcct?undefined:'select_account'});
-    _gAcct=r.account;setReauth(false);gStart();syncUI('busy');await gPull(true);await gSave();toast('Reconnected to OneDrive.');renderView();}
+/* Sign out of Clario only: forget this app's sign-in on this device, without opening a Microsoft
+   window -- signing you out of Microsoft everywhere is not the point. */
+async function gSignOut(){const a=_gAcct;
+  _gAcct=null;setReauth(false);clearInterval(_gTimer);try{localStorage.removeItem(G_HINT_KEY);}catch(e){}
+  syncUI(_fsDir?'ok':'', _fsDir?_fsDir.name:'Local only');renderView();
+  try{const m=await gMsal();if(m&&a)await m.clearCache({account:a});}catch(e){}}
+/* Reconnect: one tap, a redirect to Microsoft and back -- usually no password while the
+   Microsoft session lives. */
+async function gReconnect(){const m=await gMsal();if(!m){toast('Not set up.');return;}
+  try{if(_gAcct)await m.acquireTokenRedirect({scopes:G_SCOPES,account:_gAcct,state:'clario:reconnect'});
+    else await m.loginRedirect({scopes:G_SCOPES,loginHint:gHint()||undefined,prompt:gHint()?undefined:'select_account',state:'clario:reconnect'});}
   catch(e){toast('Reconnect failed: '+(e.errorCode||e.message||e));}}
 /* Renew without asking: a prompt=none redirect comes straight back with a token while the Microsoft
-   session lives. Only where redirects are the method, only when the app is visible and idle
-   (nothing being typed, no dialog open), and at most once per 6 hours so a dead session cannot
-   loop -- then the Reconnect banner stays up for a tap. */
+   session lives. Only when the app is visible and idle (nothing being typed, no dialog open), and
+   at most once per 6 hours so a dead session cannot loop -- then the Reconnect banner stays up. */
 function gAutoReauth(){try{
-  if(!gUseRedirect()||!_msal||!_gAcct||document.hidden)return false;
+  if(!_msal||!(_gAcct||gHint())||document.hidden)return false;
   const ae=document.activeElement;if(ae&&/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)||ae&&ae.isContentEditable)return false;
   if(document.querySelector('.ovl.open'))return false;
   const last=+(localStorage.getItem(G_AUTO_KEY)||0);if(Date.now()-last<G_AUTO_GAP)return false;
   localStorage.setItem(G_AUTO_KEY,String(Date.now()));
-  _msal.acquireTokenRedirect({scopes:G_SCOPES,account:_gAcct,prompt:'none',state:'clario:auto'}).catch(()=>{});
+  (_msalReady||Promise.resolve()).then(()=>_gAcct
+    ?_msal.acquireTokenRedirect({scopes:G_SCOPES,account:_gAcct,prompt:'none',state:'clario:auto'})
+    :_msal.loginRedirect({scopes:G_SCOPES,loginHint:gHint(),prompt:'none',state:'clario:auto'})).catch(()=>{});
   return true;}catch(e){return false;}}
-function gAuthErr(e){return e&&(e.name==='InteractionRequiredAuthError'||/interaction_required|login_required|consent_required|no_tokens_found/.test(e.errorCode||''));}
-async function gToken(){try{return(await _msal.acquireTokenSilent({scopes:G_SCOPES,account:_gAcct})).accessToken;}
+function gAuthErr(e){return e&&(e.name==='InteractionRequiredAuthError'||/interaction_required|login_required|consent_required|no_tokens_found|refresh_token_expired|invalid_grant|bad_token|no_account_error/.test(e.errorCode||''));}
+async function gToken(){try{await _msalReady;
+    const policy=(typeof msal!=='undefined'&&msal.CacheLookupPolicy&&msal.CacheLookupPolicy.AccessTokenAndRefreshToken)||2;   // never the hidden iframe
+    return(await _msal.acquireTokenSilent({scopes:G_SCOPES,account:_gAcct,cacheLookupPolicy:policy})).accessToken;}
   catch(e){if(gAuthErr(e)){setReauth(true);syncUI('err','Sign-in expired — reconnect');gAutoReauth();}throw e;}}
 function gCheckAuthResp(r){if(r.status===401){setReauth(true);syncUI('err','Sign-in expired — reconnect');return true;}return false;}
 async function gMeta(){const t=await gToken();const r=await fetch(GRAPH_FILE+'?select=lastModifiedDateTime,eTag',{headers:{Authorization:'Bearer '+t}});
@@ -4743,6 +4758,7 @@ function vHelp(){
   ${faqItem('Reminders — what reminds you and when','Calls, meetings and tasks with a time alert at that time, with a heads-up before calls and meetings (10 min by default). Everything dated for the day — tasks without a time, follow-ups, decision reviews, birthdays and money someone is due to repay you — comes together in one <b>morning digest</b> (9:00 by default, or as soon as you open Clario after that). Bills, EMIs, card dues and money you owe work differently: they keep reminding until paid (see below). Reminders cover every company, not only the one open. Change all of this in Settings → <b>Reminders &amp; notifications</b>.')}
   ${faqItem('Bills and payments remind until paid','A bill, EMI, card due or money you owe starts reminding 2 days before its date (change this in Settings) and does not go away until it is paid. It pops up <b>every time you open Clario</b> and <b>every hour</b> while Clario is open — overdue ones included, and last month’s unpaid cards and bills too. It cannot be dismissed: choose <b>Snooze 1 hour</b>, <b>Snooze 1 day</b>, or <b>Mark paid</b>, which records it as paid in full exactly as the Money screen does. Once it is recorded as paid — here or in Money, on any device — the reminder disappears by itself. Money you owe to a person is cleared by logging the repayment under Borrowed &amp; lent. As with all personal reminders, no amount is ever shown.')}
   ${faqItem('The bell, snooze and dismiss','The 🔔 in the header counts what is due; tap it for Payments, Now, Later today and Snoozed. Each reminder pops up with <b>Open</b>, <b>Snooze</b> (10 min, 1 hour, tomorrow), <b>Dismiss</b>, and <b>Mark done</b> for tasks — payments only offer Snooze 1 hour / 1 day and Mark paid. A heads-up drops out once the real time arrives. Dismissing or snoozing syncs, so the same reminder does not alert again on your other devices. When more than three arrive together they come as one summary.')}
+  ${faqItem('Count on the app icon','When Clario is installed as an app, its icon shows the number of reminders that need you — the same count as the 🔔 — on the Home Screen, dock or taskbar. It is a number only, nothing about what is due. On iPhone and iPad it needs notifications to be allowed for Clario. Long-pressing (or right-clicking) the icon on Android, Windows or Mac also offers <b>Reminders</b> and <b>New task</b> shortcuts.')}
   ${faqItem('Personal reminders stay discreet','A personal reminder says what is due and when — “Home loan — EMI due today”, “HDFC card bill due in 2 days” — and never the amount: not in Official, not in Personal, not in the notification on your lock screen. Opening it goes through the Personal section, so your PIN still applies.')}
   ${faqItem('Notifications on the phone or laptop','Settings → Reminders → <b>Turn on</b> (or the button in the 🔔 panel) lets Clario show system notifications while it is running in the background; tap one to jump to that reminder. On iPhone and iPad this needs Clario added to the Home Screen and opened from there. A closed app cannot be woken on iPhone without a push server, which Clario deliberately does not use — anything you missed is waiting in the 🔔 the next time you open it.')}
   </div>
@@ -4768,10 +4784,12 @@ function vHelp(){
   </div>
   <div class="card faq"><div class="ch">Data, sync & devices</div>
   ${faqItem('Where does my data live?','In two places only: in this browser on each device, and in one file — <b>Apps/Clario/db.json</b> — in your own OneDrive (or your linked folder), plus monthly snapshots and any db-before-reset files beside it. There is no Clario server and no Clario account. On the device the data is not encrypted, so it is protected by your device login/passcode; the synced file is encrypted if you turn on Settings → Encryption.')}
+  ${faqItem('Protected from browser clean-up','Browsers can clear a website’s stored data when space runs low, and Safari after weeks of not opening it. Clario asks the browser to keep its data permanently; Settings → Backup &amp; devices shows whether it agreed, with a <b>Protect</b> button if not. Installing Clario as an app makes this far more likely to be granted. Keep OneDrive sync on as well: it is the real safety net.')}
   ${faqItem('Privacy — what leaves this device','Nothing, except to Microsoft for sign-in and OneDrive sync when you have set that up. The app makes no other connections: no analytics, no ads, no trackers, no fonts or scripts from other sites, and a built-in security policy blocks any other connection outright (you would see a “Blocked a connection” message). Data only goes elsewhere when you choose to — emailing a summary, tapping a phone number or link, exporting a file, or copying the recovery code. Links you open do not tell the other site where you came from. The offline cache holds only the app’s own files, never your data.')}
   ${faqItem('Wipe this device vs delete everything','Settings → Data → <b>Wipe all data on this device</b> (type WIPE) erases this browser only — data, PIN, sign-in, folder link, remembered passphrase — and never touches the synced copy, so signing in again brings everything back. To delete your data completely, also remove the Apps/Clario folder in OneDrive (or the files in your linked folder), and wipe each device.')}
   ${faqItem('OneDrive account sync (all devices)','Settings → paste your Azure client ID → Sign in with Microsoft. Clario then reads/writes Apps/Clario/db.json in your OneDrive directly — works on iPhone, iPad, Android and desktop. It pulls before every save and checks for other-device changes every 20 seconds; edits merge record-by-record with the newer change winning.')}
-  ${faqItem('OneDrive on iPhone and iPad','Microsoft only lets a web app stay signed in for 24 hours at a time, and Safari blocks the hidden step browsers normally use to renew it. So on iPhone and iPad Clario signs in with a full-page visit to Microsoft instead of a pop-up, and when the 24 hours run out it renews by itself the next time you open or return to the app — the screen briefly reloads, with no password needed while your Microsoft account is still signed in (tick <b>Stay signed in</b> when you sign in). It never does this while you are typing. If Microsoft does need your password, a banner offers <b>Reconnect</b>; your changes are kept on the phone and sent as soon as you reconnect, even if iOS closed the app in between. You do not need to sign out and back in.')}
+  ${faqItem('OneDrive on iPhone and iPad','Microsoft only lets a web app stay signed in for 24 hours at a time, and browsers (Safari above all) block the hidden step that used to renew it. So on every device Clario signs in with a quick visit to Microsoft and back instead of a pop-up, and when the 24 hours run out it renews by itself the next time you open or return to the app — the screen briefly reloads, with no password needed while your Microsoft account is still signed in (tick <b>Stay signed in</b> when you sign in). It never does this while you are typing. If Microsoft does need your password, a banner offers <b>Reconnect</b>; your changes are kept on the device and sent as soon as you reconnect, even if the app was closed in between. You do not need to sign out and back in.')}
+  ${faqItem('Microsoft sign-in library update (build 77)','Build 77 moved Clario to the current version of Microsoft’s sign-in library (MSAL.js v5) — the old version no longer receives security fixes. Nothing changes in your Azure app registration. Sign-in on a laptop is now a quick visit to Microsoft and back, the same as on the phone, instead of a pop-up window. The first time each device opens the new build it may not be able to read its old sign-in; it then signs itself back in using your account name, usually without asking. If you see <b>Reconnect</b>, tap it once.')}
   ${faqItem('OneDrive folder sync (desktop fallback)','Edge/Chrome on desktop can instead link a local OneDrive folder from Settings. Same file, same merging; the link persists across launches.')}
   ${faqItem('Excel import & export','Settings → Bulk data. Pick a data set from the dropdown, then Template, Export or Import — no long list of buttons. Importable sets: tasks, people, accounts, contacts, deals, decisions, meetings, improvement ideas, departments and products. Names do the linking — unknown people and accounts are created automatically. People, accounts, contacts, departments and products update existing records by name; tasks, deals, meetings, decisions and ideas always add new rows, so don’t import the same sheet twice. Logs — the activity history, 1:1 agenda items, planner goals, decision exercises and shutdown journal — are export-only: you can download them for reference, but they can’t be imported, since editing a record of what happened would fabricate it.')}
   ${faqItem('Encryption','Settings → Encrypt db.json protects the synced file with a passphrase (AES-256). Each device remembers the passphrase for 7 days after you type it (change this to every launch, 1 day or 30 days under Settings → Encryption), then asks again. Losing the passphrase means losing the synced file — there is no recovery.')}
@@ -5374,6 +5392,7 @@ function vSettings(){const enc=_encMeta&&_encMeta.on;
     </select></div>
     <p class="note">Off days are shaded in the week and month planner so you don't plan work into them. Ticking Saturday above makes every Saturday off; use the dropdown instead for the 2nd &amp; 4th pattern.</p></div>
   <div class="setcard"><h4>Backup & devices</h4>
+    <div class="srow"><span>Protected from browser clean-up</span><b>${_storePersisted===null?'Not supported here':_storePersisted?'Yes':'<button class="btn xs" onclick="storeProtect(true)">Protect</button>'}</b></div>
     <div class="srow"><span>Monthly snapshot</span><b>${(()=>{const l=localStorage.getItem(SNAP_KEY);return l?'Last: '+finMonthLabel(l):((_fsDir||gActive())?'Due — runs shortly':'Needs folder or OneDrive');})()}</b></div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
       <button class="btn gh2 sm" onclick="exportJson()">Export db.json</button>
@@ -6287,7 +6306,7 @@ function remCollect(ds){const c=remCfg(),out=[];const dg=remAt(ds,c.digest),lead
       else if(i.dir==='lent'&&(i.due===ds||i.due===until)){const w=remDayWord(i.due,ds);
         out.push({key:`d:i:${i.id}:${i.due}:${ds}`,at:dg,digest:true,personal:true,kind:'money',
           title:`${i.person||'Someone'} is due to repay you ${w}`,sub:'Personal · Borrowed & lent',ref:'iou'});}});}
-  if(c.src.bday)BD().filter(b=>b.date&&b.date.slice(5)===ds.slice(5)).forEach(b=>
+  if(c.src.bday)BD().filter(b=>{const m=(b.date||'').match(/^\d{4}-(\d{2})-(\d{2})/);return m&&bdayIn(+ds.slice(0,4),m[1],m[2])===ds;}).forEach(b=>
     out.push({key:`d:b:${b.id}:${ds}`,at:dg,digest:true,personal:true,kind:'bday',title:`${b.name}’s birthday today`,sub:'Personal · Birthdays',ref:b.id}));
   return out.sort((a,b)=>a.at-b.at);}
 const remLog=key=>remlog.find(r=>r.id===key&&!r.deleted);
@@ -6421,6 +6440,8 @@ function remOpen(key){let it=remFind(key);remClosePop(key);remPanel(false);
   if(it.kind==='meeting')nav('meeting',it.ref);else if(it.kind==='review')nav('decide');else nav('task',it.ref);}
 function remBadge(nowMs){const b=g('ghBellN');if(!b)return;const n=remCfg().on?remActive(nowMs).length:0;
   b.textContent=n>9?'9+':n;b.style.display=n?'':'none';
+  // the same count on the app's Home Screen / dock icon (Badging API; a number only, nothing about what is due)
+  try{if(navigator.setAppBadge){(n?navigator.setAppBadge(n):navigator.clearAppBadge()).catch(()=>{});}}catch(e){}
   const btn=g('ghBell');if(btn)btn.title=n?`${n} reminder${n>1?'s':''} due`:'Reminders';}
 function remPanel(open){const p=g('remPanel');if(!p)return;const on=open===undefined?!p.classList.contains('show'):open;
   p.classList.toggle('show',on);if(on)remRefreshPanel();}
@@ -6459,6 +6480,21 @@ setInterval(()=>remTick(),30000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)remTick();});
 if('serviceWorker'in navigator)navigator.serviceWorker.addEventListener('message',e=>{if(e.data&&e.data.type==='rem-open')remOpen(e.data.key);});
 
+/* Ask the browser to keep Clario's data. The copy on each device is the working copy; browsers may
+   clear "best-effort" site storage under pressure (and Safari after weeks unused). Persistent
+   storage opts out of that. Chrome/Edge decide silently, Safari grants or not, Firefox would show
+   a prompt -- so there it is only asked from the Settings button. */
+let _storePersisted=null;
+async function storeProtect(ask){try{if(!navigator.storage||!navigator.storage.persist)return;
+  _storePersisted=await navigator.storage.persisted();
+  if(!_storePersisted&&(ask||!/firefox/i.test(navigator.userAgent)))_storePersisted=await navigator.storage.persist();
+  if(ask){toast(_storePersisted?'This device will keep Clario’s data.':'The browser did not agree — install Clario as an app, and keep OneDrive sync on.');renderView();}}catch(e){}}
+/* Home Screen / dock shortcuts (manifest "shortcuts"): #open=reminders | #open=newtask */
+function openFromShortcut(){const m=/#open=(\w+)/.exec(location.hash);if(!m)return;
+  history.replaceState(null,'',location.pathname+location.search);
+  if(appMode!=='official')setMode('official');
+  if(m[1]==='reminders')remPanel(true);else if(m[1]==='newtask')openTask();}
+
 /* ═══ BOOT ═══ */
 (function boot(){loadLS();
 try{const nv=JSON.parse(localStorage.getItem(NAV_KEY)||'null');if(nv){
@@ -6469,6 +6505,8 @@ try{const nv=JSON.parse(localStorage.getItem(NAV_KEY)||'null');if(nv){
 applyModeUI();renderView();restoreFolder();gRestore();
 try{if(typeof matchMedia==='function'&&matchMedia('(max-width:840px)').matches)g('ghSearch').placeholder='Search everything…';}catch(e){}
 setTimeout(()=>checkLocationConfirmation(),350);
+setTimeout(()=>storeProtect(false),3000);
+setTimeout(()=>openFromShortcut(),1600);
 setTimeout(()=>{remTick();const m=/#rem=([^&]+)/.exec(location.hash);if(m){history.replaceState(null,'',location.pathname+location.search);remOpen(decodeURIComponent(m[1]));}},1500);
 /* A blocked connection must be loud: if Microsoft ever moves db.json downloads to a host the policy
    does not list, sync would otherwise just stop. Report it once per host. */

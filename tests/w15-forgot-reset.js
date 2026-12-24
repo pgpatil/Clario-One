@@ -80,19 +80,23 @@ const URL_=process.env.CLARIO_URL || 'http://localhost:8934/index.html';
   chk('a wrong passphrase changes nothing', viaPass.unchanged);
   chk('the right passphrase sets a new PIN', viaPass.newPin);
 
-  console.log('\n═══ reset the PIN by signing in to Microsoft again');
+  console.log('\n═══ reset the PIN by signing in to Microsoft again (a redirect, build 77+)');
   const viaMs = await page.evaluate(async()=>{const calls=[];
     window._gAcct={homeAccountId:'acct-A',username:'user@example.com'};
-    window._msal={acquireTokenPopup:async o=>{calls.push(o);return {account:{homeAccountId:window.T_msAcct}};}};
-    window.T_msAcct='acct-B';
+    window._msal={acquireTokenRedirect:async o=>{calls.push(o);}};window._msalReady=Promise.resolve();
+    // 1. choosing Microsoft sends you to Microsoft with a password prompt, remembering who must come back
     await T_run(()=>forgotPin(),[{choose:'Microsoft'}]);
-    const unchanged=await pinVerify('4680');
-    window.T_msAcct='acct-A';
-    await T_run(()=>forgotPin(),[{choose:'Microsoft'},'8642','8642',false]);
-    const out={calls:calls.map(c=>c.prompt),unchanged,newPin:await pinVerify('8642')};
-    window._gAcct=null;window._msal=null;return out;});
-  chk('Microsoft sign-in is forced to ask for the password (prompt=login)', viaMs.calls.length===2&&viaMs.calls.every(p=>p==='login'), JSON.stringify(viaMs.calls));
-  chk('a different Microsoft account is refused', viaMs.unchanged);
+    const sent={prompt:calls[0]&&calls[0].prompt,state:calls[0]&&calls[0].state,forAcct:sessionStorage.getItem('cx_g_proof_for')};
+    // 2. back with a different account: refused, nothing changes
+    gAfterRedirect({account:{homeAccountId:'acct-B'},state:'clario:prove:pin',proven:false});await T_wait(500);
+    const refusedMsg=document.getElementById('toast').textContent,unchanged=await pinVerify('4680');
+    // 3. back with the linked account: the reset carries on straight to choosing a new PIN
+    gAfterRedirect({account:{homeAccountId:'acct-A'},state:'clario:prove:pin',proven:true});
+    await T_run(()=>new Promise(r=>setTimeout(r,500)),['8642','8642',false]);
+    const out={sent,refusedMsg,unchanged,newPin:await pinVerify('8642')};
+    window._gAcct=null;window._msal=null;sessionStorage.removeItem('cx_g_proof_for');return out;});
+  chk('Microsoft sign-in is forced to ask for the password (prompt=login), by redirect', viaMs.sent.prompt==='login'&&viaMs.sent.state==='clario:prove:pin'&&viaMs.sent.forAcct==='acct-A', JSON.stringify(viaMs.sent));
+  chk('a different Microsoft account is refused', viaMs.unchanged&&/different Microsoft account/.test(viaMs.refusedMsg), viaMs.refusedMsg);
   chk('the linked account sets a new PIN', viaMs.newPin);
 
   console.log('\n═══ "Forgot passphrase?" in the unlock prompt and Settings');
